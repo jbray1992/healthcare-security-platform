@@ -133,9 +133,9 @@ resource "aws_cloudwatch_event_target" "iam_policy_changes" {
 resource "aws_cloudwatch_event_rule" "unauthorized_api_calls" {
   name        = "${var.project}-unauthorized-api-calls"
   description = "Alert on access denied errors"
+  state       = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
 
   event_pattern = jsonencode({
-    source      = ["aws.cloudtrail"]
     detail-type = ["AWS API Call via CloudTrail"]
     detail = {
       errorCode = ["AccessDenied", "UnauthorizedAccess", "AccessDeniedException"]
