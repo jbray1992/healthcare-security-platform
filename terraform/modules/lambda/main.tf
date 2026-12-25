@@ -1,3 +1,6 @@
+data "aws_caller_identity" "current" {}
+data "aws_region" "current" {}
+
 # IAM Role for Lambda
 resource "aws_iam_role" "lambda_role" {
   name = "${var.project}-lambda-role"
@@ -22,6 +25,7 @@ resource "aws_iam_role" "lambda_role" {
 }
 
 # IAM Policy for Lambda
+# Least privilege: only the actions the function uses, each on one named resource.
 resource "aws_iam_role_policy" "lambda_policy" {
   name = "${var.project}-lambda-policy"
   role = aws_iam_role.lambda_role.id
@@ -37,7 +41,7 @@ resource "aws_iam_role_policy" "lambda_policy" {
           "logs:CreateLogStream",
           "logs:PutLogEvents"
         ]
-        Resource = "arn:aws:logs:*:*:*"
+        Resource = "arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/${var.project}-patient-records:*"
       },
       {
         Sid    = "DynamoDBAccess"
@@ -45,8 +49,7 @@ resource "aws_iam_role_policy" "lambda_policy" {
         Action = [
           "dynamodb:GetItem",
           "dynamodb:PutItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query"
+          "dynamodb:DeleteItem"
         ]
         Resource = var.dynamodb_table_arn
       },
@@ -54,7 +57,6 @@ resource "aws_iam_role_policy" "lambda_policy" {
         Sid    = "KMSEncryptDecrypt"
         Effect = "Allow"
         Action = [
-          "kms:Encrypt",
           "kms:Decrypt",
           "kms:GenerateDataKey"
         ]
@@ -80,10 +82,9 @@ resource "aws_iam_role_policy" "lambda_policy" {
         Sid    = "BedrockAccess"
         Effect = "Allow"
         Action = [
-          "bedrock:InvokeModel",
           "bedrock:ApplyGuardrail"
         ]
-        Resource = "*"
+        Resource = "arn:aws:bedrock:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:guardrail/${var.guardrail_id}"
       }
     ]
   })
