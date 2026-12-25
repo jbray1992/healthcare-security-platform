@@ -3,7 +3,7 @@ import boto3
 import os
 import base64
 from datetime import datetime
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 # Initialize clients
@@ -32,10 +32,22 @@ def get_kms_key_id():
         _kms_key_id = response['Parameter']['Value']
     return _kms_key_id
 
+class GuardrailUnavailable(Exception):
+    """The PII filter could not run, so the text must not be stored."""
+
 def apply_guardrail(text):
-    """Apply Bedrock Guardrail to detect and filter PII"""
-    if not text or not GUARDRAIL_ID:
+    """
+    Apply Bedrock Guardrail to detect and filter PII.
+
+    Fails closed. If the guardrail is not configured, the call errors, or it
+    intervenes without returning filtered text, raise GuardrailUnavailable so
+    the caller never stores unfiltered text.
+    """
+    if not text:
         return text, False
+
+    if not GUARDRAIL_ID:
+        raise GuardrailUnavailable('guardrail is not configured')
 
     try:
         response = bedrock_runtime.apply_guardrail(
@@ -44,21 +56,19 @@ def apply_guardrail(text):
             source='INPUT',
             content=[{'text': {'text': text}}]
         )
-
-        action = response.get('action', 'NONE')
-
-        if action == 'GUARDRAIL_INTERVENED':
-            outputs = response.get('outputs', [])
-            if outputs:
-                filtered_text = outputs[0].get('text', text)
-                return filtered_text, True
-            return text, True
-
-        return text, False
-
-    except ClientError as e:
+    except (ClientError, BotoCoreError) as e:
         print(f"Guardrail error: {e}")
-        return text, False
+        raise GuardrailUnavailable('guardrail call failed') from e
+
+    action = response.get('action', 'NONE')
+
+    if action == 'GUARDRAIL_INTERVENED':
+        outputs = response.get('outputs', [])
+        if outputs and outputs[0].get('text') is not None:
+            return outputs[0]['text'], True
+        raise GuardrailUnavailable('guardrail intervened but returned no filtered text')
+
+    return text, False
 
 def encrypt_field(plaintext, patient_id, record_type):
     """
@@ -153,7 +163,13 @@ def create_patient(event):
     pii_detected = False
 
     if 'clinical_notes' in sensitive_data:
-        filtered_notes, was_filtered = apply_guardrail(sensitive_data['clinical_notes'])
+        try:
+            filtered_notes, was_filtered = apply_guardrail(sensitive_data['clinical_notes'])
+        except GuardrailUnavailable:
+            return {
+                'statusCode': 503,
+                'body': json.dumps({'error': 'PII filter unavailable. Record not saved.'})
+            }
         sensitive_data['clinical_notes'] = filtered_notes
         pii_detected = was_filtered
 
@@ -213,9 +229,10 @@ def get_patient(event):
             }
         )
     except ClientError as e:
+        print(f"DynamoDB get_item error: {e}")
         return {
             'statusCode': 500,
-            'body': json.dumps({'error': str(e)})
+            'body': json.dumps({'error': 'Internal error'})
         }
 
     item = response.get('Item')
@@ -273,9 +290,10 @@ def delete_patient(event):
             }
         )
     except ClientError as e:
+        print(f"DynamoDB delete_item error: {e}")
         return {
             'statusCode': 500,
-            'body': json.dumps({'error': str(e)})
+            'body': json.dumps({'error': 'Internal error'})
         }
 
     return {
