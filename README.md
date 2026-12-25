@@ -261,7 +261,9 @@ The stages below describe what each module produces. They are deployed together 
 - Envelope encryption (KMS `GenerateDataKey` + local AES-256-GCM) for per-field client-side encryption
 - Encryption context binding ciphertext to `patient_id` and `record_type` for cryptographic patient isolation
 - Bedrock guardrail integration for PII detection in clinical notes
+- Fail-closed PII filtering: if the guardrail cannot run, the record is not saved and the API returns HTTP 503
 - Python `cryptography` library packaged with the deployment artifact
+- Least-privilege execution role: only the actions the function uses, each scoped to one resource
 
 **Files**: [terraform/modules/lambda/](terraform/modules/lambda/) | [lambda-functions/](lambda-functions/)
 
@@ -291,7 +293,7 @@ The stages below describe what each module produces. They are deployed together 
 - Bedrock Guardrail with 7 PII entity types (BLOCK on SSN/credit card, ANONYMIZE on email/phone/name/address/ITIN)
 - Guardrail version pinned for stable Lambda invocation
 
-> Bedrock invocation permissions (`bedrock:InvokeModel`, `bedrock:ApplyGuardrail`) are granted in the Lambda IAM role (see Stage 04), not in this module.
+> The Bedrock permission (`bedrock:ApplyGuardrail`, scoped to this guardrail) is granted in the Lambda IAM role (see Stage 04), not in this module.
 
 **Files**: [terraform/modules/bedrock/](terraform/modules/bedrock/)
 
@@ -386,7 +388,7 @@ curl -X DELETE "$API_ENDPOINT/patients/P12345?record_type=DEMOGRAPHICS" \
   -H "x-api-key: $API_KEY"
 ```
 
-Requests without a valid `x-api-key` header receive HTTP 403. Malformed request bodies (missing `patient_id`, invalid characters, wrong types) are rejected at the API Gateway layer with HTTP 400 before reaching the Lambda function.
+Requests without a valid `x-api-key` header receive HTTP 403. Malformed request bodies (missing `patient_id`, invalid characters, wrong types) are rejected at the API Gateway layer with HTTP 400 before reaching the Lambda function. If a record includes `clinical_notes` and the PII filter cannot run, the API returns HTTP 503 and nothing is stored.
 
 ## Security Features
 
@@ -425,6 +427,8 @@ Amazon Bedrock scans clinical notes for:
 | Email addresses | Anonymized |
 | Physical addresses | Anonymized |
 | US Individual Tax Identification Numbers | Anonymized |
+
+The filter fails closed. If the guardrail call errors, the guardrail is not configured, or it flags text without returning a filtered version, the record is not stored and the API returns HTTP 503.
 
 ### Audit Logging
 
